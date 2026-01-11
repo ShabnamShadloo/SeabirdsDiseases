@@ -1,0 +1,1920 @@
+---
+title: "Modeling"
+author: Shabnam Shadloo, Amy Wilson, Marie Auger-Méthé
+output:
+  html_document: default
+  word_document: default
+date: "2025-04-15"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+
+
+Table of content:
+
+- Summary
+
+- Libraries
+
+- Data explanation
+
+- Preparing data
+
+- Data visualization
+
+- Parametric bootstrap likelihood ratio test functions 
+
+- Modeling  
+    Reference model and the equation  
+
+- General model regardless of the transmission route of the pathogens  
+      bIC model selection  
+      Creating the bIC selected model 
+      Residual plot of the bIC selected model
+      Effect plot for the bIC selected model
+      Plot the predicted response value for the bIC selected model
+      Test for P-value calculation for the bIC model
+
+- Models for each transmission route  
+  
+  Contact-based pathogens  
+      bIC model selection  
+      Creating the bIC selected model 
+      Residual plot of the bIC selected model
+      Effect plot for the bIC selected model
+      Plot the predicted response value for the bIC selected model
+      Test for P-value calculation for the bIC model  
+  
+  Vector-borne pathogens  
+      bIC model selection  
+      Creating the bIC selected model 
+      Residual plot of the bIC selected model
+      Effect plot for the bIC selected model
+      Plot the predicted response value for the bIC selected model
+      Test for P-value calculation for the bIC model  
+  
+  Intermediate host  
+      BIC model selection  
+
+  
+  
+  
+ 
+ 
+ 
+ 
+ **Summary:**
+ 
+ There are two sets of modles in total::
+  
+  1. Modeling all data regardless of pathogen prevalence (genMod)
+  
+  Based on their  transmission route:
+  2. transmission route close and non-close (cncMod)
+  3. transmission route vector (vecMod)
+  4. transmission route intermediate host (iHMod)
+ 
+  
+  
+  
+
+Each has the following subsections except for intermediate host since it did not show any patterns: 
+      
+      1. reference model (full model with all the varibales), 
+      2. bIC,
+      3. Residuals and diagnostics,
+      4. Prediction plots for significant terms,
+      5. Effect plots for all terms in the selected model.
+      6. P-value calculation for the model with human impact factors,
+
+
+      
+
+The models in the main text answer the main ecological questions of interest:
+
+1) Does the prevalence of pathogens in seabirds increases with human impact on marine and terrestrial environments?
+2) Is this association influenced by an interaction with seabirds' diets?
+3) Do pathogen associations with human disturbances vary by transmission route?
+ 
+
+
+**Libraries**
+
+```{r load-libraries, message=FALSE, error=FALSE}
+library(dplyr)
+library(readxl)
+library(openxlsx)
+library(raster)  
+library(sp)
+library(terra)
+library(glmmTMB)
+library(ggplot2)
+library(ggeffects)
+library(effects)
+library(DHARMa)
+library(MuMIn)
+library(emmeans)
+library(extrafont)
+# font_import(prompt = FALSE)  # it takes time.
+loadfonts(device = "win")
+library(sjPlot)
+library(performance)
+library(patchwork)
+library(grid)
+library(forcats)
+library(scales)
+library(forcats)
+library(ggplotify)
+
+
+```
+
+
+**Data explanation**
+
+
+
+```{r data, message=FALSE, warning=FALSE, error=FALSE}
+
+pathPrev <- read_xlsx("pathPrev.xlsx") 
+
+head(pathPrev)
+summary(pathPrev)
+```
+
+As we can see the data frame has 20 columns:
+
+- title: title of the study
+- code: code for each observation
+- study: code of the study
+- speciesSc: scientific name of the species;
+- sampleSize: number of individuals sampled;
+- positive: number of individuals that tested positive for the pathogen;
+- negative: number of individuals that tested negative for the pathogen;
+- year: the average year of the sampling years;
+- methodCat: method of pathogen detection: isolation and exposure;
+- diet: three categories of diet (piscivores, invertivores, and others-mostly generalists);
+- intermediateHost: transmission route, binary;
+- vector: transmission route, binary;
+- closeAndNonClose: transmission route, binary;
+- HLandStandardized: z-score of the human footprint index on land (standardized);
+- HMarineStandardized: z-score of the human impact on marine environments (standardized);
+- genus: genus;
+- speciesNoGen: species without mentioning the genus;
+- longitude;
+- latitude;
+
+
+
+
+**preparing data**
+
+```{r preparing-variables}
+
+pathPrev <- pathPrev %>%
+  dplyr::rename(species = speciesSc)
+
+pathPrev <- pathPrev %>%
+  dplyr::rename(H.Marine = HMarineStandardized)
+
+pathPrev <- pathPrev %>% 
+  dplyr::rename(H.Land = HLandStandardized)
+
+
+pathPrev$H.Marine <- as.numeric(pathPrev$H.Marine)
+pathPrev$H.Land <- as.numeric(pathPrev$H.Land)
+
+pathPrev <- as.data.frame(pathPrev)
+
+colSums(is.na(pathPrev))
+
+pathPrev$intermediateHost <- as.factor(pathPrev$intermediateHost)
+pathPrev$vector <- as.factor(pathPrev$vector)
+pathPrev$closeAndNonClose <- as.factor(pathPrev$closeAndNonClose)
+
+pathPrev$diet <- as.factor(pathPrev$diet)
+
+summary(pathPrev)
+```
+
+
+
+
+**Data visualization**
+```{r data-visualization}
+
+# to check for zero inflation
+hist(pathPrev$positive, xlab = "Positive count", col = "#E69F00") +
+    theme_minimal(base_family = "Times New Roman")
+
+
+dietDf <- as.data.frame(table(pathPrev$diet)) %>%
+  mutate(percentage = round(100 * Freq / sum(Freq), 1),
+         label = paste0(Var1, " (", percentage, "%)"))
+
+
+clPanel <- colorRampPalette(c("#56B4E9", "#009E73", "#F0E442"))(nrow(dietDf))
+
+
+ggplot(dietDf, aes(x = "", y = Freq, fill = label)) +
+  geom_bar(stat = "identity", width = 1, color = "white") +
+  coord_polar(theta = "y") +
+  labs(title = "Distribution of Diets", fill = "Diet") +
+  theme_minimal(base_family = "Times New Roman") +
+  theme(axis.title = element_blank(),
+        axis.text = element_blank(),
+        panel.grid = element_blank(),
+        plot.title = element_text(hjust = 0.5, family = "Times New Roman")) +
+  scale_fill_manual(values = clPanel)
+
+
+
+unique(pathPrev$speciesEn[pathPrev$diet == "piscivore"])
+unique(pathPrev$speciesEn[pathPrev$diet == "invertivore"])
+unique(pathPrev$speciesEn[pathPrev$diet == "generalist"])
+
+pathPrev$transmissionRoute[pathPrev$pathogenEdited == "Pasteurella multocida"]
+```
+
+
+
+**Parametric bootstrap likelihood ratio test functions**
+
+The goal of this section is to create functions that can assess the significance of the model by comparing the likelihood ratio deviance (LLR) of the null model against the alternative model.
+
+We define the null model as a simpler model that includes only the fixed effects of diet levels and random intercepts for study and genus/SpeciesNoGenus. The alternative model includes additional predictors of human disturbances on land and at sea, and their interactions with diet.
+
+Here, we create a function to generate new datasets under the null model and refit both the null and alternative models to the simulated data.
+
+We compute the likelihood ratio deviance (LLR) for each simulation and compare it to the observed LLR from our real data.
+Finally, we estimate a p-value by checking how extreme our observed LLR is relative to the simulated distribution of deviances.
+
+
+```{r boot.dev-function-for-binomial-models, message=FALSE, warning=FALSE, error=FALSE}
+
+
+boot.dev.zib <- function(
+  m_n0,
+  null_formula,
+  alt_formula,
+  simData, 
+  ziformula = ~ 1,
+  family
+)
+{
+  #Simulate new dataset under null
+  sim <- simulate(m_n0)
+  simMatrix <- sim[[1]]  
+  
+  simData$positive <- simMatrix[, 1]
+  simData$negative <- simMatrix[, 2]
+
+  # fit null model to simulated data
+  fit_null <- glmmTMB(
+    formula = null_formula,
+    ziformula = ziformula,
+    family = family,
+    data = simData
+  )
+
+  # Fit alternative model with simulated data
+  fit_alt <- glmmTMB(
+    formula = alt_formula,
+    ziformula = ziformula,
+    family = family,
+    data  = simData
+  )
+
+  #deviance
+  ll_null <- logLik(fit_null)[1]
+  ll_alt <- logLik(fit_alt)[1]
+  llr <- -2 * (ll_null - ll_alt)
+
+  return(c(ll_null = ll_null, ll_alt = ll_alt, deviance = llr))
+}
+
+```
+
+
+Calculation of P-value for likelihood ratio test according to 
+North, Bernard V., David Curtis, and Pak C. Sham. "A note on the calculation of empirical P values from Monte Carlo procedures." The American Journal of Human Genetics 71.2 (2002): 439-441.
+
+
+```{r function-for-p-value-calculation-for-binomial-models, message=FALSE, warning=FALSE, error=FALSE}
+
+checkDeviance <- function(deviances, fit_null, fit_alt) {
+  na_count <- sum(is.na(deviances))
+  message("# NAs in deviances: ", na_count)
+  
+  deviances <- deviances[!is.na(deviances)]
+  
+  dev_range <- range(deviances, na.rm = TRUE)
+  message("Range of deviances: ", paste(dev_range, collapse = " to "))
+  
+  # deviances <- deviances[deviances >= 0]
+
+  
+  ll_null <- logLik(fit_null)[1]
+  ll_alt <- logLik(fit_alt)[1]
+  llr <- -2 * (ll_null - ll_alt)
+  message("LLR: ", llr)
+  
+    
+hist(
+  deviances,
+  xlim = c(0, max(deviances, llr, na.rm = TRUE)),
+  main = "Deviance Distribution vs Observed LLR",
+  xlab = "Deviance",
+  col = "#D55E00",
+  border = "white"
+)
+abline(v = llr, col = "#CC79A7", lwd = 2)
+  
+  
+  length(deviances)
+  sum(deviances >= ll_alt, na.rm = TRUE)
+  
+  ## p-value:
+  p_value <- (sum(deviances >= llr, na.rm = TRUE) + 1) / (1 + sum(!is.na(deviances))) 
+  message("P-value: ", p_value)
+    
+  
+  invisible(list(
+    na_count = na_count,
+    range = dev_range,
+    llr = llr,
+    p_value = p_value
+  ))
+   
+}
+
+```
+
+
+
+**Modeling** 
+
+*reference model: the equation*
+\begin{equation}
+\begin{aligned}
+    Y_i &\sim \text{ZIB}(n_i, p_i, \pi_i), \\
+    Y_i &=
+    \begin{cases}
+        0 & \text{with probability } p_i + (1 - p_i)(1 - \pi_i)^{n_i}, \\[6pt]
+        k & \text{with probability } (1 - p_i)\binom{n_i}{k} \pi_i^{n_i} (1 - \pi_i)^{n_i - k}, \quad k = 1, \ldots, n_i,
+    \end{cases}
+\end{aligned}
+\label{eq:zib}
+\end{equation}
+where \(i\) is a sampling unit defined with unique pathogen, seabird species, study, and location, \( p_i \) is the probability of a zero because infection was not possible and/or not detectable (e.g., no exposure, unsuitable host, limits of the study), \( n_i \) is the number of individuals in sample $i$, and \( \pi_i \) is the probability of success (being infected) on a single trial (\cite{hall2000zero}).
+
+The probability of individual infection is modelled as:
+\begin{align}
+\text{logit}(\pi_i) &= \beta_0 + \beta_1 \, \text{diet:piscivore}_i 
++ \beta_2 \, \text{diet:generalist}_i + \beta_3 \, \text{H.Sea}_i 
++ \beta_4 \, \text{H.Land}_i \nonumber \\
+&\quad + \beta_5 (\text{diet:piscivore}_i \times \text{H.Sea}_i) 
++ \beta_6 (\text{diet:piscivore}_i \times \text{H.Land}_i) \nonumber \\
+&\quad + \beta_{7} (\text{diet:generalist}_i \times \text{H.Sea}_i) 
++ \beta_{8} (\text{diet:generalist}_i \times \text{H.Land}_i) \nonumber \\
+&\quad + \upsilon_{\text{study}[i]} + \upsilon_{\text{SWG}[i]}, 
+\label{eq:cond}
+\end{align}
+
+
+\begin{align}
+\upsilon_{\text{study}[i]} &\sim \mathcal{N}(0, \sigma^2_{\text{study}}), \\
+\upsilon_{\text{SWG}[i]}   &\sim \mathcal{N}(0, \sigma^2_{\text{SWG}}),
+\end{align}
+where \( \beta_{predictor} \) is coefficient for each predictor, \( \upsilon_{\text{study}[i]} \) is random effect of each study for sample \( i \), and \( \upsilon_{\text{SBSwG}[i]} \) is random effect of seabird species within genus for sample \( i \). The probability of a structural zero that is not defined in the binomial distribution is modelled as
+
+\begin{equation}
+\text{logit}(p_i) = \alpha_0 + \alpha_1 \, \text{method}_i 
+\label{eq:zi}
+\end{equation}
+where \( p_i \) is the probability that sample \( i \) is zero, \( \alpha_0 \) is the intercept, and \( \alpha_1 \) is the coefficient for the method of pathogen detection.
+
+
+
+
+Invertivores are the most least human-associated group in my dataset, so they make a reference against other categories that visit highly disturbed aread more often. It does not cahgne the result, just help with interpretation.
+```{r invertivore-as-reference}
+
+pathPrev$diet <- relevel(pathPrev$diet, ref = "invertivore")
+
+
+```
+
+
+
+**General reference model**
+
+Here, we create a general model for all datasets, regardless of their transmission routes.
+
+```{r simple.modelWith.zi}
+
+genMod <- glmmTMB(
+  cbind(positive, negative) ~ 
+    diet + H.Land + H.Marine + H.Marine:diet + H.Land:diet +
+    (1 | genus/SpeciesNoGenus) + (1 |study) , 
+  ziformula = ~ methodCat,
+  data = pathPrev,
+  family = binomial(link = "logit"),
+  control = glmmTMBControl(optCtrl = list(
+    iter.max = 500, eval.max = 500
+  )),
+  na.action = "na.fail"
+)
+
+
+summary(genMod)
+
+```
+
+
+
+
+
+
+*bIC model selection for general general model*
+```{r main-model-dredge, message=FALSE, warning=FALSE, error=FALSE}
+dredge(genMod, rank = "BIC")
+```
+
+
+
+BIC selected a model with all fixed effect but the interaction of land and diet, and zero-inflation intercept but not "methodCat" for Ziformula.
+
+
+*creating bIC selected model for the general model*
+```{r bICModel, message=FALSE, warning=FALSE, error=FALSE}
+
+bicResMod <- glmmTMB(
+  cbind(positive, negative) ~ 
+    diet + H.Land + H.Marine + H.Marine:diet + H.Land:diet +
+    (1 | genus/SpeciesNoGenus) + (1 |study) , 
+  data = pathPrev,
+  family = binomial(link = "logit"),
+  zi = ~1,
+  control = glmmTMBControl(optCtrl = list(
+    iter.max = 500, eval.max = 500
+  ))
+  ,
+  na.action = "na.fail" 
+)
+
+summary(bicResMod)
+
+
+```
+
+
+*Residual plot of the bIC selected model for the general model*
+```{r bICModel-res, message=FALSE, warning=FALSE, error=FALSE}
+
+bRModRes <- simulateResiduals(bicResMod)
+plot(bRModRes)
+
+genQQ <- as.ggplot(~DHARMa::plotQQunif(bRModRes, testDispersion = FALSE))
+
+
+```
+
+The QQ plot of standardized residuals shows that the residual distribution does significantly deviate from the expected uniform distribution but the deviation is small.
+
+
+*Effect plot for the general bIC model*
+
+Here, we will make a plot of the effects with confidence intervals.
+
+```{r bICModel-effect-plot, message=FALSE, warning=FALSE, error=FALSE}
+
+
+cIRanEf <- confint(bicResMod, parm = "theta_", level = 0.95)
+cIFixedEf <- confint(bicResMod, parm = "beta_", level = 0.95)
+
+cI <- rbind(cIFixedEf, cIRanEf)
+
+cIData <- as.data.frame(cI)
+cIData$term <- rownames(cIData)
+
+
+
+cIData <- cIData %>%
+  mutate(
+    effectType = case_when(
+      grepl("^cond\\.", term) ~ "Fixed effects",
+      grepl("^zi\\.", term) ~ "Zero-Inflation term",
+      grepl("^Std\\.Dev\\.", term) ~ "Random effects",
+      TRUE ~ "Other"
+    )
+  )
+
+effect_colors <- c(
+  "Fixed effects" = "#1f78b4",
+  "Zero-Inflation term" = "orange",
+  "Random effects" = "#009E73"
+)
+
+
+# Plot
+effectPlotGen <- ggplot(cIData, aes(x = term, y = Estimate, color = effectType)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5 %`, ymax = `97.5 %`),
+                width = 0.2,
+                size = 0.8) +
+  coord_flip() +
+  scale_color_manual(values = effect_colors, name = "Effect Type") +
+  scale_x_discrete(
+    labels = c(
+      "cond.(Intercept)" = "Intercept",
+      "cond.dietgeneralist" = "Diet: Generalist",
+      "cond.dietgeneralist:H.Land" = "Generalist × H.Land",
+      "cond.dietgeneralist:H.Marine" = "Generalist × H.Marine",
+      "cond.dietpiscivore" = "Diet: Piscivore",
+      "cond.dietpiscivore:H.Land" = "Piscivore × H.Land",
+      "cond.dietpiscivore:H.Marine" = "Piscivore × H.Marine",
+      "cond.dietinvertivore" = "Diet: Invertivore",
+      "cond.dietinvertivore:H.Land" = "Invertivore × H.Land",
+      "cond.dietinvertivore:H.Marine" = "Invertivore × H.Marine",
+      "cond.H.Land" = "H.Land",
+      "cond.H.Marine" = "H.Marine",
+      "Std.Dev.(Intercept)|genus" = "Random Intercept: Genus",
+      "Std.Dev.(Intercept)|SpeciesNoGenus:genus" = "Random Intercept: Species within Genus",
+      "Std.Dev.(Intercept)|study" = "Random Intercept: Study",
+      "zi.(Intercept)" = "Zero-Inflation Intercept"
+    )
+  ) +
+  labs(title = "Estimated Effects with 95% Confidence Intervals", x = "Parameters", y = "Estimate") +
+  theme_minimal(base_family = "Times New Roman") +
+  theme(
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+    axis.title = element_text(size = 12),
+    axis.text.y = element_text(size = 10),
+    axis.text.x = element_text(size = 10),
+    legend.position = "top"
+  )
+
+effectPlotGen
+
+# ggsave("Images/eefectPlotGen.png", effectPlotGen, dpi = 300)
+
+
+#Just the fixed effects
+
+cIFixedEf
+
+cIFEData <- as.data.frame(cIFixedEf)
+cIFEData <- cIFEData[which(rownames(cIFEData) != "zi.(Intercept)"),]
+
+rownames(cIFEData)
+
+cIFEData$term <- rownames(cIFEData)
+
+
+
+
+fiexedEffectPlotGen <- ggplot(cIFEData, aes(x = term, y = Estimate)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5 %`, ymax = `97.5 %`),
+                width = 0.2,
+                size = 0.8) +
+  coord_flip() +
+  scale_y_continuous(limits = c(-8.5,5)) +
+  geom_hline(yintercept = 0, color = "red", linewidth = 1.2) +  # because of the flip and x and y, it's hline
+  scale_color_manual(values = effect_colors, name = "Parameter") +
+  scale_x_discrete(
+    labels = c(
+      "cond.(Intercept)" = "Intercept",
+      "cond.dietgeneralist" = "Diet: Generalist",
+      "cond.dietgeneralist:H.Land" = "Generalist × H.Land",
+      "cond.dietgeneralist:H.Marine" = "Generalist × H.Marine",
+      "cond.dietpiscivore" = "Diet: Piscivore",
+      "cond.dietpiscivore:H.Land" = "Piscivore × H.Land",
+      "cond.dietpiscivore:H.Marine" = "Piscivore × H.Marine",
+      "cond.dietinvertivore" = "Diet: Invertivore",
+      "cond.dietinvertivore:H.Land" = "Invertivore × H.Land",
+      "cond.dietinvertivore:H.Marine" = "Invertivore × H.Marine",
+      "cond.H.Land" = "H.Land",
+      "cond.H.Marine" = "H.Marine"
+    )
+  ) +
+  labs(title = "General model (with all pathogens)", x = "Parameters", y = "95% Confidence interval") +
+  theme_minimal(base_family = "Times New Roman") +
+  theme(
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+    axis.title = element_text(size = 12),
+    axis.text.y = element_text(size = 10),
+    axis.text.x = element_text(size = 10),
+    legend.position = "top"
+  )
+
+fiexedEffectPlotGen
+
+# ggsave("Images/fixedEfectPlotGen.png", fiexedEffectPlotGen, dpi = 300)
+
+
+
+
+
+```
+
+
+
+
+
+*Plot the predicted response value for the  general model*
+
+In this section, to make the results more intuitive, we go back to the non-standardized values of H.Marine and H.Land, because originally these two variables were standardize was. 
+
+
+https://strengejacke.github.io/ggeffects/articles/introduction_effectsatvalues.html#adjusted-predictions-for-each-level-of-random-effects-unit-level-predictions
+
+
+
+```{r plot.variables, message=FALSE, warning=FALSE, error=FALSE}
+#With confidence interval
+
+#land
+
+landMean <- mean(pathPrev$HLandNotStandardized)
+landSd   <- sd(pathPrev$HLandNotStandardized)
+
+
+landbIC <- ggemmeans(
+  bicResMod,
+  terms = c("H.Land", "diet"),
+  ci.lvl = 0.95
+)
+
+landDf <- as.data.frame(landbIC) %>%
+  mutate(land = x * landSd + landMean)
+
+okabe_ito <- c("#AA3377","#009988","#33BBEE")
+
+
+
+landGenPlot <- ggplot(
+  landDf,
+  aes(x = land, y = predicted, group = group, color = group, fill = group)
+) +
+
+    geom_ribbon(aes(ymin = conf.low, ymax = conf.high),
+              alpha = 0.22, colour = NA) +
+
+  geom_line(linewidth = 1.1) +
+
+  geom_vline(xintercept = seq(0, 30, by = 10), linetype = 3, linewidth = 0.4, color = "grey40") +
+  facet_wrap(~ group, nrow = 1, scales = "fixed") +
+  scale_y_continuous(labels = label_percent(accuracy = 1), limits = c(0, 1)) +
+  scale_color_manual(values = okabe_ito) +
+  scale_fill_manual(values  = okabe_ito) +
+  labs(
+    x = "Human disturbance on land",
+    y = "Predicted probability of pathogen prevalence",
+    color = "Diet", fill = "Diet"
+  ) +
+  coord_cartesian(clip = "off") +
+  theme_minimal(base_family = "Times New Roman") +
+  geom_rect(
+    data = data.frame(group = "generalist"),
+    aes(xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = Inf),
+    inherit.aes = FALSE,
+    fill = NA,
+    colour = "hotpink",
+    linewidth = 0.9,
+    linetype = 2 
+  )+
+    geom_rect(
+    data = data.frame(group = "piscivore"),
+    aes(xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = Inf),
+    inherit.aes = FALSE,
+    fill = NA,
+    colour = "hotpink",
+    linewidth = 0.9,
+    linetype = 2 
+  ) +
+    geom_rect(
+    data = data.frame(group = "invertivore"),
+    aes(xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = Inf),
+    inherit.aes = FALSE,
+    fill = NA,
+    colour = "hotpink",
+    linewidth = 0.9,
+    linetype = 2 
+  )+
+  theme(
+    legend.position = "none", 
+    strip.text.x = element_text(face = "bold"),
+    strip.background = element_rect(fill = "grey95", color = NA),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_blank(),
+    panel.grid.major.y = element_line(linewidth = 0.25, colour = "grey80"),
+    plot.title = element_text(hjust = 0.5),
+    panel.spacing.x = unit(8, "pt"),
+    axis.title.x = element_text(margin = margin(t = 6)),
+    axis.title.y = element_text(margin = margin(r = 6))
+  )
+
+
+landGenPlot
+
+
+
+# ggsave("Images/hfiDietGen.png", landGenPlot, dpi = 300)
+
+
+
+#marine
+
+marineMean <- mean(pathPrev$HMarineNotStandardized, na.rm = TRUE)
+marineSd   <- sd(pathPrev$HMarineNotStandardized, na.rm = TRUE)
+
+marinebIC <- ggemmeans(bicResMod, ci_level = 0.95, terms = c("H.Marine", "diet"))
+
+marinebIC$marine <- marinebIC$x * marineSd + marineMean
+
+marineGenPlot <- ggplot(marinebIC, aes(x = marine, y = predicted, group = group, color = group, fill = group)
+) +
+
+    geom_ribbon(aes(ymin = conf.low, ymax = conf.high),
+              alpha = 0.22, colour = NA) +
+
+  geom_line(linewidth = 1.1) +
+
+  geom_vline(xintercept = seq(1, 5, by = 1), linetype = 3, linewidth = 0.4, color = "grey40") +
+  facet_wrap(~ group, nrow = 1, scales = "fixed") +
+  scale_y_continuous(labels = label_percent(accuracy = 1), limits = c(0, 1)) +
+  scale_color_manual(values = okabe_ito) +
+  scale_fill_manual(values  = okabe_ito) +
+  labs(
+    x = "Human disturbance at sea",
+    y = "Predicted probability of pathogen prevalence",
+    color = "Diet", fill = "Diet"
+  ) +
+      geom_rect(
+    data = data.frame(group = "piscivore"),
+    aes(xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = Inf),
+    inherit.aes = FALSE,
+    fill = NA,
+    colour = "hotpink",
+    linewidth = 0.9,
+    linetype = 2 
+  )+
+  coord_cartesian(clip = "off") +
+  theme_minimal(base_family = "Times New Roman") +
+  theme(
+    legend.position = "none", 
+    strip.text.x = element_text(face = "bold"),
+    strip.background = element_rect(fill = "grey95", color = NA),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_blank(),
+    panel.grid.major.y = element_line(linewidth = 0.25, colour = "grey80"),
+    plot.title = element_text(hjust = 0.5),
+    panel.spacing.x = unit(8, "pt"),
+    axis.title.x = element_text(margin = margin(t = 6)),
+    axis.title.y = element_text(margin = margin(r = 6))
+  )
+
+
+marineGenPlot 
+
+
+# ggsave("Images/hioGen.png", marineGenPlot, dpi = 300)
+
+```
+
+
+Now we want to see if the random effect of species within genus show any pattern to see if any of the species are more susciptible. 
+
+```{r variability-of-geunus, message=FALSE, warning=FALSE, error=FALSE}
+
+randomEffectsOR <- plot_model(
+  bicResMod, type = "re",
+  # transform = "exp",
+  sort.est = TRUE,
+  ci.lvl = 0.95,
+  show.values = FALSE,
+  dot.size = 2, line.size = 0.4, grid = TRUE
+)
+
+reOrGeData <- randomEffectsOR[[2]]$data
+
+reOrGeData <- reOrGeData %>%
+  dplyr::mutate(term = fct_reorder(term, estimate, .desc = TRUE))
+
+genGenus <- ggplot(reOrGeData, aes(x = estimate, y = term, color = estimate > 1)) +
+  geom_point(size = 2) +
+  geom_errorbarh(aes(xmin = conf.low, xmax = conf.high),
+                 height = 0.2,
+                 linewidth = 0.4) +
+  geom_vline(xintercept = 1, linetype = "dashed") +
+  scale_color_manual(
+    values = c(
+      "TRUE" = "#E41A1C",
+      # red (above 1)
+      "FALSE" = "#377EB8"
+    ),
+    # blue (below 1)
+    labels = c("FALSE" = "Below 1", "TRUE" = "Above 1"),
+    name = "Odds Ratio"
+  ) +
+  labs(x = "Odds Ratio", y = "Genus") +
+  theme_minimal(base_family = "Times New Roman") +
+  theme(
+    legend.position = "bottom",
+    axis.text = element_text(family = "Times New Roman"),
+    axis.title = element_text(family = "Times New Roman"),
+    legend.text = element_text(family = "Times New Roman"),
+    legend.title = element_text(family = "Times New Roman")
+  )
+
+
+# ggsave("Images/genusORplot.png", genGenus, width = 10, height = 14, dpi = 300)
+```
+
+
+I see no pattern in the genus and prevalence. For each category ofdiet and ahbitat, seme genus show odds below 1 and some above.The most prevalent one is Anous, but the unertainty is large.
+
+
+variability for species within genus
+
+
+
+```{r variability-of-SWgeunus, message=FALSE, warning=FALSE, error=FALSE}
+
+reOrSwgData <- randomEffectsOR[[2]]$data
+
+reOrSwgData <- reOrSwgData %>%
+  dplyr::mutate(term = fct_reorder(term, estimate, .desc = TRUE))
+
+ggplot(reOrSwgData, aes(x = estimate, y = term,
+                     color = estimate > 1)) +
+  geom_point(size = 2) +
+  geom_errorbarh(aes(xmin = conf.low, xmax = conf.high),
+                 height = 0.2, linewidth = 0.4) +
+  geom_vline(xintercept = 1, linetype = "dashed") +
+  scale_color_manual(
+    values = c("TRUE" = "#E41A1C",  # red (above 1)
+               "FALSE" = "#377EB8"), # blue (below 1)
+    labels = c("FALSE" = "Below 1", "TRUE" = "Above 1"),
+    name = "Odds Ratio"
+  ) +
+  labs(x = "Odds Ratio", y = "Genus") +
+  theme_minimal(base_family = "Times New Roman") +
+  theme(
+    legend.position = "bottom",
+    axis.text = element_text(family = "Times New Roman"),
+    axis.title = element_text(family = "Times New Roman"),
+    legend.text = element_text(family = "Times New Roman"),
+    legend.title = element_text(family = "Times New Roman")
+  )
+
+# ggsave("Images/genusGen.png", width = 10, height = 14, dpi = 300)
+
+```
+
+
+I couldn't find any pattern in the data. And the confidence intervals for all covariates cross 1 showing no significant difference.
+
+
+
+*Test for P-value calculation for the general bIC model*
+
+Below, we calculate P-values of the models, using the function that we created earlier. We begin by specifying a null model (nullMod) with only the fixed effect of diet and random intercepts for study and genus/SpeciesNoGenus. Then, we simulate 1000 bootstrap datasets (bRDeviances) using the custom function boot.dev.zib, which compares the null model against a more complex alternative model that includes the two variables related to human impact on land and sea, and their interactions with diet. Finally, we assess whether the alternative model provides a significantly better fit than the null model (the proportion of times that the deviance under the null exceeds or equals the observed deviance).
+
+```{r general.model.p-value-calculation, message=FALSE, warning=FALSE}
+
+nullMod <- glmmTMB(
+  cbind(positive, negative) ~
+    diet + 
+    (1 |study) + (1 | genus/SpeciesNoGenus),
+  data = pathPrev,
+  family = binomial(link = "logit"),
+  zi = ~ 1,
+  control = glmmTMBControl(optCtrl = list(
+    iter.max = 500, eval.max = 500
+  ))
+  ,
+  na.action = "na.fail"
+)
+
+
+# for best residual model
+nSim <- 1000
+
+set.seed(123)
+
+bRDeviances <- numeric(nSim)
+
+for (i in 1:nSim) {
+  bRDeviances[i] <- boot.dev.zib(
+    simData = pathPrev,
+    m_n0 = nullMod,
+    null_formula =  cbind(positive, negative) ~ diet +  (1 |study) + (1 | genus/SpeciesNoGenus),
+    ziformula = ~ 1,
+    family = binomial(link = "logit"),
+    alt_formula = cbind(positive, negative) ~ diet + H.Land + H.Marine  + H.Marine:diet +  (1 |study) + (1 | genus/SpeciesNoGenus)
+  )["deviance"]
+}
+
+
+bRModCheck <- checkDeviance(bRDeviances, nullMod, bicResMod)
+bRModCheck
+
+
+```
+
+
+
+
+**Models for each transmission route**
+
+Now we begin to separate the dataset based on their transmission route: contact-based, vector, and intermediate host. We will do the same procedure with each transmission route as we did for the general model. 
+
+
+**Contact-based pathogens**
+
+
+First, we subset the data to include only contact-based pathogens.
+
+```{r trans.route.close.and.non.close, message=FALSE, warning=FALSE, error=FALSE}
+
+
+dataCNC <- pathPrev %>% filter(closeAndNonClose == 1)
+
+hist(dataCNC$positive)
+```
+
+
+
+**Reference model for contact-based pathogens**
+ 
+```{r ref.mod.cnc, message=FALSE, warning=FALSE, error=FALSE}
+cncMod <- glmmTMB(
+  cbind(positive, negative) ~ diet + H.Land + H.Marine + diet:H.Land + diet:H.Marine +
+    (1 |study) + (1 | genus/SpeciesNoGenus),
+  data = dataCNC,
+  family = binomial(link = "logit"),
+  ziformula = ~ methodCat,  
+  control = glmmTMBControl(optCtrl = list(
+    iter.max = 100, eval.max = 100
+  )),
+  na.action = "na.fail" 
+)
+
+summary(cncMod)
+```
+
+
+*bIC selected model for contact-based pathogens*
+
+```{r ref.mod.cnc.sel, message=FALSE, warning=FALSE, error=FALSE}
+dredge(cncMod, rank="BIC")
+
+
+```
+
+BIC selected model just have diet, H.marine and their interaction, and zero-inflation but no methodCat.
+
+This is the selected model for CNC.
+```{r bIC.close.and.non.close, message=FALSE, warning=FALSE, error=FALSE}
+
+
+bicCncMod <- glmmTMB(
+  cbind(positive, negative) ~  diet + H.Marine +  H.Marine:diet + H.Land + H.Land:diet +
+    (1 |study) + (1 | genus/SpeciesNoGenus),
+  data = dataCNC,
+  family = binomial(link = "logit"),
+  ziformula = ~ 1,  
+  control = glmmTMBControl(optCtrl = list(
+    iter.max = 100, eval.max = 100
+  )),
+  na.action = "na.fail" 
+)
+
+
+
+summary(bicCncMod)
+
+
+
+```
+
+
+
+*Residual plot of the bIC selected model for contact-based pathogens*
+
+```{r bIC.close.and.non.close.res, message=FALSE, warning=FALSE, error=FALSE}
+bicCncRes <- simulateResiduals(bicCncMod)
+plot(bicCncRes)
+
+
+cncQQ <- as.ggplot(~DHARMa::plotQQunif(bicCncRes, testDispersion = FALSE))
+
+
+```
+
+
+
+*Effect plot for contact-based pathogens*
+
+Here, we plot the effect of all terms in bIC selected model for contact-based pathogens.
+```{r effect.plot.cnc, message=FALSE, warning=FALSE, error=FALSE}
+
+
+cICNCRanEf <- confint(bicCncMod, parm = "theta_", level = 0.95)
+cICNCFixedEf <- confint(bicCncMod, parm = "beta_", level = 0.95)
+
+cICNC <- rbind(cICNCFixedEf, cICNCRanEf)
+
+cICNCData <- as.data.frame(cICNC)
+cICNCData$term <- rownames(cICNCData)
+
+unique(cICNCData$term)
+
+
+
+cICNCData <- cICNCData %>%
+  mutate(
+    effectType = case_when(
+      grepl("^cond\\.", term) ~ "Fixed effects",
+      grepl("^zi\\.", term) ~ "Zero-Inflation term",
+      grepl("^Std\\.Dev\\.", term) ~ "Random effects",
+      TRUE ~ "Other"
+    )
+  )
+
+effect_colors <- c(
+  "Fixed effects" = "#1f78b4",      
+  "Zero-Inflation term" = "orange",    
+  "Random effects" = "#009E73"           
+)
+
+# Plot
+ggplot(cICNCData, aes(x = term, y = Estimate, color = effectType)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5 %`, ymax = `97.5 %`), width = 0.2, size = 0.8) +
+  coord_flip() +
+  scale_color_manual(values = effect_colors, name = "Effect Type") +
+  scale_x_discrete(
+    labels = c(
+      "cond.(Intercept)" = "Intercept",
+      "cond.dietgeneralist" = "Diet: Generalist",
+      "cond.dietgeneralist:H.Land" = "Generalist × H.Land",
+      "cond.dietgeneralist:H.Marine" = "Generalist × H.Marine",
+      "cond.dietpiscivore" = "Diet: Piscivore",
+      "cond.dietpiscivore:H.Land" = "Piscivore × H.Land",
+      "cond.dietpiscivore:H.Marine" = "Piscivore × H.Marine",
+      "cond.dietinvertivore" = "Diet: Invertivore",
+      "cond.dietinvertivore:H.Land" = "Invertivore × H.Land",
+      "cond.dietinvertivore:H.Marine" = "Invertivore × H.Marine",
+      "cond.H.Land" = "H.Land",
+      "cond.H.Marine" = "H.Marine",
+      "Std.Dev.(Intercept)|genus" = "Random Intercept: Genus",
+      "Std.Dev.(Intercept)|SpeciesNoGenus:genus" = "Random Intercept: Species within Genus",
+      "Std.Dev.(Intercept)|study" = "Random Intercept: Study",
+      "Std.Dev.(Intercept)|pathogenEdited" = "Random Intercept: Taxonomic Rank",
+      "zi.(Intercept)" = "Zero-Inflation Intercept"
+    )
+  ) +
+  labs(
+    title = "Estimated Effects with 95% Confidence Intervals",
+    x = "parameters",
+    y = "Estimate"
+  ) +
+    scale_y_continuous(limits = c(-8.5,9)) +
+  theme_minimal(base_family = "Times New Roman") +
+  theme(
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+    axis.title = element_text(size = 12),
+    axis.text.y = element_text(size = 10),
+    axis.text.x = element_text(size = 10),
+    legend.position = "top"
+  )
+
+
+
+
+
+
+
+#only the fixed effects
+
+
+
+cICNCFixedEf
+
+cncCIFEData <- as.data.frame(cICNCFixedEf)
+cncCIFEData <- cncCIFEData[which(rownames(cncCIFEData) != "zi.(Intercept)"),]
+
+rownames(cncCIFEData)
+
+cncCIFEData$term <- rownames(cncCIFEData)
+
+
+
+
+fiexedEffectCNCPlotGen <- ggplot(cncCIFEData, aes(x = term, y = Estimate)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5 %`, ymax = `97.5 %`),
+                width = 0.2,
+                size = 0.8) +
+  coord_flip() +
+  geom_hline(yintercept = 0, color = "red", linewidth = 1.2) +  # because of the flip and x and y, it's hline
+  scale_color_manual(values = effect_colors, name = "Parameter") +
+  scale_x_discrete(
+    labels = c(
+      "cond.(Intercept)" = "Intercept",
+      "cond.dietgeneralist" = "Diet: Generalist",
+      "cond.dietgeneralist:H.Land" = "Generalist × H.Land",
+      "cond.dietgeneralist:H.Marine" = "Generalist × H.Marine",
+      "cond.dietpiscivore" = "Diet: Piscivore",
+      "cond.dietpiscivore:H.Land" = "Piscivore × H.Land",
+      "cond.dietpiscivore:H.Marine" = "Piscivore × H.Marine",
+      "cond.dietinvertivore" = "Diet: Invertivore",
+      "cond.dietinvertivore:H.Land" = "Invertivore × H.Land",
+      "cond.dietinvertivore:H.Marine" = "Invertivore × H.Marine",
+      "cond.H.Land" = "H.Land",
+      "cond.H.Marine" = "H.Marine"
+    )
+  ) +
+  labs(title = "Contact-based pathogens", x = "Parameters", y = "95% Confidence interval") +
+  theme_minimal(base_family = "Times New Roman") +
+    scale_y_continuous(limits = c(-8.5,5)) +
+  theme(
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+    axis.title = element_text(size = 12),
+    axis.text.y = element_text(size = 10),
+    axis.text.x = element_text(size = 10),
+    legend.position = "top"
+  )
+
+fiexedEffectCNCPlotGen
+
+# ggsave("Images/fixedEfectPlotCNC.png", fiexedEffectCNCPlotGen, dpi = 300)
+
+
+```
+
+
+*Plot the predicted response value based on significant variables for the bIC selected model for contact-based pathogens*
+
+
+```{r predicting.probability.cnc.hfi, message=FALSE, warning=FALSE, error=FALSE}
+
+
+#H.Marine and diet
+
+marineDietCnc <- ggemmeans(bicCncMod, terms = c("H.Marine", "diet"), ci_level = 0.95)
+
+marineDietCnc$marine <- marineDietCnc$x * marineSd + marineMean
+
+marineCncPlot <- ggplot(marineDietCnc, aes(x = marine, y = predicted, group = group, color = group, fill = group)
+) +
+
+    geom_ribbon(aes(ymin = conf.low, ymax = conf.high),
+              alpha = 0.22, colour = NA) +
+
+  geom_line(linewidth = 1.1) +
+
+  geom_vline(xintercept = seq(1, 5, by = 1), linetype = 3, linewidth = 0.4, color = "grey40") +
+  facet_wrap(~ group, nrow = 1, scales = "fixed") +
+  scale_y_continuous(labels = label_percent(accuracy = 1), limits = c(0, 1)) +
+  scale_color_manual(values = okabe_ito) +
+  scale_fill_manual(values  = okabe_ito) +
+  labs(
+    x = "Human disturbance at sea",
+    y = "Predicted probability of prevalence",
+    color = "Diet", fill = "Diet"
+  ) +
+  coord_cartesian(clip = "off") +
+  theme_minimal(base_family = "Times New Roman") +
+    geom_rect(
+    data = data.frame(group = "piscivore"),
+    aes(xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = Inf),
+    inherit.aes = FALSE,
+    fill = NA,
+    colour = "hotpink",
+    linewidth = 0.9,
+    linetype = 2 
+  ) +
+  theme(
+    legend.position = "none", 
+    strip.text.x = element_text(face = "bold"),
+    strip.background = element_rect(fill = "grey95", color = NA),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_blank(),
+    panel.grid.major.y = element_line(linewidth = 0.25, colour = "grey80"),
+    plot.title = element_text(hjust = 0.5),
+    panel.spacing.x = unit(8, "pt"),
+    axis.title.x = element_text(margin = margin(t = 6)),
+    axis.title.y = element_text(margin = margin(r = 6))
+  )
+
+
+
+marineCncPlot
+
+# ggsave("Images/hioDietCnc.png", marineCncPlot, dpi = 300)
+
+
+
+
+#Land
+
+landDietCnc <- ggemmeans(bicCncMod, terms = c("H.Land", "diet"), ci_level = 0.95)
+
+landDietCnc$land <- landDietCnc$x * landSd + landMean
+
+landeCncPlot <- ggplot(landDietCnc, aes(x = land, y = predicted, group = group, color = group, fill = group)
+) +
+
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high),
+              alpha = 0.22, colour = NA) +
+
+  geom_line(linewidth = 1.1) +
+
+  geom_vline(xintercept = seq(0, 30, by = 10), linetype = 3, linewidth = 0.4, color = "grey40") +
+  facet_wrap(~ group, nrow = 1, scales = "fixed") +
+  scale_y_continuous(labels = label_percent(accuracy = 1), limits = c(0, 1)) +
+  scale_color_manual(values = okabe_ito) +
+  scale_fill_manual(values  = okabe_ito) +
+  labs(
+    x = "Human disturbance on land",
+    y = "Predicted probability of pathogen prevalence if transmitted through contact",
+    color = "Diet", fill = "Diet"
+  ) +
+  coord_cartesian(clip = "off") +
+  theme_minimal(base_family = "Times New Roman") +
+  geom_rect(
+    data = data.frame(group = "generalist"),
+    aes(xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = Inf),
+    inherit.aes = FALSE,
+    fill = NA,
+    colour = "hotpink",
+    linewidth = 0.9,
+    linetype = 2 
+  )+
+    geom_rect(
+    data = data.frame(group = "piscivore"),
+    aes(xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = Inf),
+    inherit.aes = FALSE,
+    fill = NA,
+    colour = "hotpink",
+    linewidth = 0.9,
+    linetype = 2 
+  ) +
+    geom_rect(
+    data = data.frame(group = "invertivore"),
+    aes(xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = Inf),
+    inherit.aes = FALSE,
+    fill = NA,
+    colour = "hotpink",
+    linewidth = 0.9,
+    linetype = 2 
+  ) +
+  theme(
+    legend.position = "none", 
+    strip.text.x = element_text(face = "bold"),
+    strip.background = element_rect(fill = "grey95", color = NA),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_blank(),
+    panel.grid.major.y = element_line(linewidth = 0.25, colour = "grey80"),
+    plot.title = element_text(hjust = 0.5),
+    panel.spacing.x = unit(8, "pt"),
+    axis.title.x = element_text(margin = margin(t = 6)),
+    axis.title.y = element_text(margin = margin(r = 6))
+  )
+
+landeCncPlot
+
+# ggsave("Images/hfiDietCnc.png", landeCncPlot, dpi = 300)
+
+```
+
+
+
+Here, we want to see if any genus is more susciptible.
+
+
+
+```{r CNC-variability-of-geunus, message=FALSE, warning=FALSE, error=FALSE}
+
+cncRfOR <- plot_model(
+  bicCncMod, type = "re",,
+  transform = "exp",    
+  sort.est = TRUE, ci.lvl = 0.95,
+  show.values = FALSE,
+  dot.size = 2, line.size = 0.4, grid = TRUE
+)
+
+cncRfOR
+
+
+#first is study, 2 is species within genus and 3 is genus. Here we want the third one
+reOrCncData <- cncRfOR[[3]]$data
+
+
+
+
+reOrCncData <- reOrCncData %>%
+  dplyr::mutate(term = fct_reorder(term, estimate, .desc = TRUE))
+
+cncGenus <- ggplot(reOrCncData, aes(x = estimate, y = term, color = estimate > 1)) +
+  geom_point(size = 2) +
+  geom_errorbarh(aes(xmin = conf.low, xmax = conf.high),
+                 height = 0.2,
+                 linewidth = 0.4) +
+  geom_vline(xintercept = 1, linetype = "dashed") +
+  scale_color_manual(
+    values = c(
+      "TRUE" = "#E41A1C",
+      # above 1)
+      "FALSE" = "#377EB8"
+    ),
+    # below 1
+    labels = c("FALSE" = "Below 1", "TRUE" = "Above 1"),
+    name = "Odds Ratio"
+  ) +
+  labs(x = "Odds Ratio", y = "Genus") +
+  theme_minimal(base_family = "Times New Roman") +
+  theme(
+    legend.position = "bottom",
+    axis.text = element_text(family = "Times New Roman"),
+    axis.title = element_text(family = "Times New Roman"),
+    legend.text = element_text(family = "Times New Roman"),
+    legend.title = element_text(family = "Times New Roman")
+  )
+
+
+# ggsave(
+#   "Images/genusCnc.png",
+#   cncGenus,
+#   width = 10,
+#   height = 14,
+#   dpi = 300
+# )
+
+
+```
+The highest odd of prevalence of contact-based pathogens is for Somateria genus.
+
+
+
+Here, we calculate p-value for the CNC model selected by bIC.
+```{r cnc.p-value-calculation, message=FALSE, warning=FALSE, error=FALSE}
+
+cncNullMod <- glmmTMB(
+  cbind(positive, negative) ~
+    diet + 
+    (1 |study) + (1 | genus/SpeciesNoGenus),
+  data = dataCNC,
+  family = binomial(link = "logit"),
+  ziformula = ~ 1,
+  control = glmmTMBControl(optCtrl = list(
+    iter.max = 100, eval.max = 100
+  ))
+  ,
+  na.action = "na.fail"
+)
+
+nSim <- 1000
+
+set.seed(123)
+
+cncbICDeviances <- numeric(nSim)
+
+for (i in 1:nSim) {
+  cncbICDeviances[i] <- boot.dev.zib(
+    m_n0 = cncNullMod,
+    simData = dataCNC,
+    null_formula =  cbind(positive, negative) ~ diet +  (1 |study) + (1 | genus/SpeciesNoGenus) ,
+    ziformula = ~ methodCat,
+    family = binomial(link = "logit"),
+    alt_formula = cbind(positive, negative) ~ diet + H.Marine + diet:H.Marine + (1 |study) + (1 | genus/SpeciesNoGenus)
+  )["deviance"]
+}
+
+
+bicCncModCheck <- checkDeviance(cncbICDeviances, cncNullMod, bicCncMod)
+bicCncModCheck
+
+```
+
+
+
+**Vector-borne pathogens**
+
+First, we subset the data to include only vector-borne pathogens.
+
+```{r data.vector, message=FALSE, warning=FALSE, error=FALSE}
+
+dataVec = pathPrev %>% filter(vector == 1)
+
+hist(dataVec$positive)
+```
+
+
+*Reference model for vector-borne pathogens*
+
+
+The first step is to create the reference model for vector-borne pathogens.
+```{r trans.route.vector, message=FALSE, warning=FALSE, error=FALSE}
+
+vecMod <- glmmTMB(
+  cbind(positive, negative) ~ diet + H.Land + H.Marine + H.Land:diet + H.Marine:diet +
+        (1 | study) + (1 | genus/ SpeciesNoGenus),
+  data = dataVec,
+  family = binomial(link = "logit"),
+  ziformula = ~ methodCat, 
+  control = glmmTMBControl(optCtrl = list(
+    iter.max = 100, eval.max = 100
+  )),
+  na.action = "na.fail" 
+)
+
+summary(vecMod)
+```
+
+
+
+*bIC model selection for vector-borne pathogens*
+
+```{r vector.dredge, message=FALSE, warning=FALSE, error=FALSE}
+dredge(vecMod, rank="BIC")
+```
+
+
+The model that is selected by bIC contains marine and HFI and zero-term intercept without methodCat.
+
+```{r bIC.vector, message=FALSE, warning=FALSE, error=FALSE}
+
+bIicVecMod <- glmmTMB(
+  cbind(positive, negative) ~ H.Land + H.Marine +
+        (1 | study) + (1 | genus/ SpeciesNoGenus),
+  data = dataVec,
+  family = binomial(link = "logit"),
+  ziformula = ~ 1,
+  control = glmmTMBControl(optCtrl = list(
+    iter.max = 100, eval.max = 100
+  )),
+  na.action = "na.fail" 
+)
+
+
+
+summary(bIicVecMod)
+
+
+
+```
+
+
+
+*Residual plot of the bIC selected model for vector-borne pathogens*
+
+```{r bIC.vector.residuals, message=FALSE, warning=FALSE, error=FALSE}
+bICVecRes <- simulateResiduals(bIicVecMod)
+plot(bICVecRes)
+
+
+vecQQ <- as.ggplot(~DHARMa::plotQQunif(bICVecRes, testDispersion = FALSE))
+
+png("Images/residualsVec.png", width = 2000, height = 1600, res = 300)
+plot(bICVecRes)
+dev.off() 
+```
+
+The QQ plot of standardized residuals shows that the residual distribution significantly deviate from the expected uniform distribution, however the deviation is samll.
+
+
+*Prediction response variable for the bIC selected model for vector-borne pathogens*
+
+```{r vector.hfi.marineo.effect, message=FALSE, warning=FALSE, error=FALSE}
+
+#HFI
+landVec <- ggemmeans(bIicVecMod,
+                    ci_level = 0.95,
+                    terms = "H.Land")
+
+landVec$land <- landVec$x * landSd + landMean
+
+landVecPlot <- ggplot(landVec, aes(x = land, y = predicted)) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.2, linewidth = 0, fill = "#009988", color = "#009988") +
+  geom_line(linewidth = 1, color = "#009988") +
+  coord_cartesian(ylim = c(0, 0.6)) +
+    geom_vline(xintercept = seq(0, 30, by = 10), linetype = 3, linewidth = 0.4, color = "grey40") +
+  scale_y_continuous(labels = label_percent(accuracy = 1), limits = c(0, 0.6)) +
+  scale_color_manual(values = okabe_ito) +
+  scale_fill_manual(values  = okabe_ito) +
+  labs(
+    x = "Human disturbance on land",
+    y = "Predicted probability of pathogen prevalence if transmitted through contact"
+  ) +
+  geom_rect(
+    data = data.frame(),
+    aes(xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = Inf),
+    inherit.aes = FALSE,
+    fill = NA,
+    colour = "hotpink",
+    linewidth = 0.9,
+    linetype = 2 
+  )+
+  coord_cartesian(clip = "off") +
+  theme_minimal(base_family = "Times New Roman") +
+  theme(
+    legend.position = "none", 
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_blank(),
+    panel.grid.major.y = element_line(linewidth = 0.25, colour = "grey80"),
+    plot.title = element_text(hjust = 0.5),
+    panel.spacing.x = unit(8, "pt"),
+    axis.title.x = element_text(margin = margin(t = 6)),
+    axis.title.y = element_text(margin = margin(r = 6))
+  )
+
+
+landVecPlot
+# ggsave("Images/hfiVec.png", landVecPlot, dpi = 300)
+
+#marine
+
+marineVec <- ggemmeans(bIicVecMod, ci_level = 0.95, terms = c("H.Marine"))
+
+marineVec$marine <- marineVec$x * marineSd + marineMean
+
+marineVecPlot <- ggplot(marineVec, aes(x = marine, y = predicted)) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.2, linewidth = 0, fill = "#009988", color = "#009988") +
+  geom_line(linewidth = 1, color = "#009988") +
+  coord_cartesian(ylim = c(0, 0.6)) +
+    geom_vline(xintercept = seq(1, 5, by = 1), linetype = 3, linewidth = 0.4, color = "grey40") +
+  scale_y_continuous(labels = label_percent(accuracy = 1), limits = c(0, 0.6)) +
+  scale_color_manual(values = okabe_ito) +
+  scale_fill_manual(values  = okabe_ito) +
+  labs(
+    x = "Human disturbance at sea",
+    y = "Predicted probability of pathogen prevalence if transmitted through contact"
+  ) +
+        geom_rect(
+    data = data.frame(),
+    aes(xmin = -Inf, xmax = Inf, ymin = -Inf, ymax = Inf),
+    inherit.aes = FALSE,
+    fill = NA,
+    colour = "hotpink",
+    linewidth = 0.9,
+    linetype = 2 
+  )+
+  
+  coord_cartesian(clip = "off") +
+  theme_minimal(base_family = "Times New Roman") +
+  theme(
+    legend.position = "none", 
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_blank(),
+    panel.grid.major.y = element_line(linewidth = 0.25, colour = "grey80"),
+    plot.title = element_text(hjust = 0.5),
+    panel.spacing.x = unit(8, "pt"),
+    axis.title.x = element_text(margin = margin(t = 6)),
+    axis.title.y = element_text(margin = margin(r = 6))
+  )
+
+marineVecPlot
+
+# ggsave("Images/hioVec.png", marineVecPlot, dpi = 300)
+
+```
+
+
+
+
+
+
+*Effect plot for vector-borne pathogens for selected model for vector-born pathogens*
+
+```{r vector.effect-plot, message=FALSE, warning=FALSE, error=FALSE}
+
+
+cIVecRanEf <- confint(bIicVecMod, parm = "theta_", level = 0.95)
+cIVecFixedEf <- confint(bIicVecMod, parm = "beta_", level = 0.95)
+
+cIVec <- rbind(cIVecFixedEf, cIVecRanEf)
+
+cIVecData <- as.data.frame(cIVec)
+cIVecData$term <- rownames(cIVecData)
+
+unique(cIVecData$term)
+
+
+
+cIVecData <- cIVecData %>%
+  mutate(
+    effectType = case_when(
+      grepl("^cond\\.", term) ~ "Fixed effects",
+      grepl("^zi\\.", term) ~ "Zero-Inflation term",
+      grepl("^Std\\.Dev\\.", term) ~ "Random effects",
+      TRUE ~ "Other"
+    )
+  )
+
+effect_colors <- c(
+  "Fixed effects" = "#1f78b4",      
+  "Zero-Inflation term" = "orange",    
+  "Random effects" = "#009E73"           
+)
+
+# Plot
+ggplot(cIVecData, aes(x = term, y = Estimate, color = effectType)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5 %`, ymax = `97.5 %`), width = 0.2, size = 0.8) +
+  coord_flip() +
+  scale_color_manual(values = effect_colors, name = "Effect Type") +
+  scale_x_discrete(
+    labels = c(
+      "cond.(Intercept)" = "Intercept",
+      "cond.dietgeneralist" = "Diet: Generalist",
+      "cond.dietgeneralist:H.Land" = "Generalist × H.Land",
+      "cond.dietgeneralist:H.Marine" = "Generalist × H.Marine",
+      "cond.dietpiscivore" = "Diet: Piscivore",
+      "cond.dietpiscivore:H.Land" = "Piscivore × H.Land",
+      "cond.dietpiscivore:H.Marine" = "Piscivore × H.Marine",
+      "cond.dietinvertivore" = "Diet: Invertivore",
+      "cond.dietinvertivore:H.Land" = "Invertivore × H.Land",
+      "cond.dietinvertivore:H.Marine" = "Invertivore × H.Marine",
+      "cond.H.Land" = "H.Land",
+      "cond.H.Marine" = "H.Marine",
+      "Std.Dev.(Intercept)|genus" = "Random Intercept: Genus",
+      "Std.Dev.(Intercept)|SpeciesNoGenus:genus" = "Random Intercept: Species within Genus",
+      "Std.Dev.(Intercept)|study" = "Random Intercept: Study",
+      "Std.Dev.(Intercept)|pathogenEdited" = "Random Intercept: Taxonomic Rank",
+      "zi.(Intercept)" = "Zero-Inflation Intercept"
+    )
+  ) +
+  labs(
+    title = "Estimated Effects with 95% Confidence Intervals",
+    x = "Parameters",
+    y = "Estimate"
+  ) +
+  theme_minimal(base_family = "Times New Roman") +
+  theme(
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+    axis.title = element_text(size = 12),
+    axis.text.y = element_text(size = 10),
+    axis.text.x = element_text(size = 10),
+    legend.position = "top"
+  )
+
+
+
+
+
+#just for fixed effects
+
+
+
+cIVecFixedEf
+
+cIVecFixedEfDf <- as.data.frame(cIVecFixedEf)
+cIVecFixedEfDf <- cIVecFixedEfDf[which(rownames(cIVecFixedEfDf) != "zi.(Intercept)"),]
+
+rownames(cIVecFixedEfDf)
+
+cIVecFixedEfDf$term <- rownames(cIVecFixedEfDf)
+
+
+
+
+fiexedEffectVecPlotGen <- ggplot(cIVecFixedEfDf, aes(x = term, y = Estimate)) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = `2.5 %`, ymax = `97.5 %`),
+                width = 0.2,
+                size = 0.8) +
+  coord_flip() +
+  geom_hline(yintercept = 0, color = "red", linewidth = 1.2) +  # because of the flip and x and y, it's hline
+  scale_color_manual(values = effect_colors, name = "Parameter") +
+  scale_x_discrete(
+    labels = c(
+      "cond.(Intercept)" = "Intercept",
+      "cond.dietgeneralist" = "Diet: Generalist",
+      "cond.dietgeneralist:H.Land" = "Generalist × H.Land",
+      "cond.dietgeneralist:H.Marine" = "Generalist × H.Marine",
+      "cond.dietpiscivore" = "Diet: Piscivore",
+      "cond.dietpiscivore:H.Land" = "Piscivore × H.Land",
+      "cond.dietpiscivore:H.Marine" = "Piscivore × H.Marine",
+      "cond.dietinvertivore" = "Diet: Invertivore",
+      "cond.dietinvertivore:H.Land" = "Invertivore × H.Land",
+      "cond.dietinvertivore:H.Marine" = "Invertivore × H.Marine",
+      "cond.H.Land" = "H.Land",
+      "cond.H.Marine" = "H.Marine"
+    )
+  ) +
+    scale_y_continuous(limits = c(-8.5,5)) +
+  labs(title = "Vector-borne pathogens", x = "Parameters", y = "95% Confidence interval") +
+  theme_minimal(base_family = "Times New Roman") +
+  theme(
+    plot.title = element_text(size = 14, face = "bold", hjust = 0.5),
+    axis.title = element_text(size = 12),
+    axis.text.y = element_text(size = 10),
+    axis.text.x = element_text(size = 10),
+    legend.position = "top"
+  )
+
+fiexedEffectVecPlotGen
+
+# ggsave("Images/fixedEfectPlotCNC.png", fiexedEffectCNCPlotGen, dpi = 300)
+
+
+
+
+```
+
+
+Here, we want to see if any genus is more susciptible.
+
+
+
+```{r Vec-variability-of-geunus, message=FALSE, warning=FALSE, error=FALSE}
+
+vecRfOR <- plot_model(
+  vecMod, type = "re",
+  transform = "exp",    
+  sort.est = TRUE, ci.lvl = 0.95,
+  show.values = FALSE,
+  dot.size = 2, line.size = 0.4, grid = TRUE
+)
+
+vecRfOR
+
+vecRfORData <- vecRfOR[[3]]$data
+
+
+vecRfORData <- vecRfORData %>%
+  dplyr::mutate(term = fct_reorder(term, estimate, .desc = TRUE)) 
+
+
+vecGenus <- ggplot(vecRfORData, aes(x = estimate, y = term, color = estimate > 1)) +
+  geom_point(size = 2) +
+  geom_errorbarh(aes(xmin = conf.low, xmax = conf.high),
+                 height = 0.2,
+                 linewidth = 0.4) +
+  geom_vline(xintercept = 1, linetype = "dashed") +
+  scale_color_manual(
+    values = c(
+      "TRUE" = "#E41A1C",
+      # above 1)
+      "FALSE" = "#377EB8"
+    ),
+    # below 1
+    labels = c("FALSE" = "Below 1", "TRUE" = "Above 1"),
+    name = "Odds Ratio"
+  ) +
+  labs(x = "Odds Ratio", y = "Genus") +
+  theme_minimal(base_family = "Times New Roman") +
+  theme(
+    legend.position = "bottom",
+    axis.text = element_text(family = "Times New Roman"),
+    axis.title = element_text(family = "Times New Roman"),
+    legend.text = element_text(family = "Times New Roman"),
+    legend.title = element_text(family = "Times New Roman")
+  )
+
+
+# ggsave("Images/genusVec.png", vecGenus, width = 10,
+  # height = 14,
+  # dpi = 300)
+
+
+```
+
+Here, Fregata shows the highest odds for prevalence of vector-borne pathogens.
+
+
+HERE CHANGE DIET OR NOT
+
+*P-value calculation for the bIC selected model for vector-borne pathogens*
+```{r vector.p-value-calculation, message=FALSE, warning=FALSE}
+
+nullVecMod <- glmmTMB(
+  cbind(positive, negative) ~
+    diet +
+    (1 |study) + (1 | genus/SpeciesNoGenus) ,
+  data = dataVec,
+  family = binomial(link = "logit"),
+  zi = ~ 1,
+  control = glmmTMBControl(optCtrl = list(
+    iter.max = 500, eval.max = 500
+  ))
+  ,
+  na.action = "na.fail"
+)
+
+
+# for best residual model
+nSim <- 1000
+
+set.seed(123)
+
+vecDeviances <- numeric(nSim)
+
+for (i in 1:nSim) {
+  vecDeviances[i] <- boot.dev.zib(
+    simData = dataVec,
+    m_n0 = nullVecMod,
+    null_formula =  cbind(positive, negative) ~ diet + (1 |study) + (1 | genus/SpeciesNoGenus),
+    ziformula = ~ methodCat,
+    family = binomial(link = "logit"),
+    alt_formula = cbind(positive, negative) ~ H.Land + H.Marine + (1 |study) + (1 | genus/SpeciesNoGenus)
+  )["deviance"]
+}
+
+
+vecModCheck <- checkDeviance(vecDeviances, nullVecMod, bIicVecMod)
+vecModCheck
+```
+
+
+
+
+
+**Intermediate host**
+
+This dataset is too small and it doesn't have a variety of diets. So we removed diet from both null and alternative models.
+```{r trans.route.intermediateHost, message=FALSE, warning=FALSE, error=FALSE}
+
+dataIH = pathPrev %>% filter(intermediateHost == 1)
+
+nrow(dataIH)
+
+hist(dataIH$positive)
+```
+
+
+*Reference model for intermediate host*
+
+```{r intermediate.host.reference.model, message=FALSE, warning=FALSE, error=FALSE}
+iHMod <- glmmTMB(
+  cbind(positive, negative) ~ H.Land + H.Marine  + diet + diet:H.Marine + diet:H.Land +
+        (1 | study) + (1 | genus/SpeciesNoGenus),
+  data = dataIH,
+  family = binomial(link = "logit"),
+  ziformula = ~ methodCat,  
+  control = glmmTMBControl(optCtrl = list(
+    iter.max = 100, eval.max = 100
+  )),
+  na.action = "na.fail" 
+)
+
+
+
+summary(iHMod)
+```
+
+
+Variablity over the values of H.Land and H.Marine seems to be very low. It is because the number of studies on these pathogens with out criteria were limited.
+
+*bIC model selection for intermediate host*
+```{r intermediate.host.dredge, message=FALSE, warning=FALSE, error=FALSE}
+dredge(iHMod, rank = "BIC")
+```
+
+BIC's first model doesn't contain any fixed effect.
+
+```{r bIC.intermediateHost, message=FALSE, warning=FALSE, error=FALSE}
+
+
+bICIHMod <- glmmTMB(
+  cbind(positive, negative) ~
+        (1 | study) + (1 | genus/SpeciesNoGenus) ,
+  data = dataIH,
+  family = binomial(link = "logit"),
+  ziformula = ~ 1,
+  control = glmmTMBControl(optCtrl = list(
+    iter.max = 100, eval.max = 100
+  )),
+  na.action = "na.fail"
+)
+
+
+summary(bICIHMod)
+```
+
+
+*Residual plot of the bIC selected model for intermediate host*
+```{r bIC.intermediateHost.residuals, message=FALSE, warning=FALSE, error=FALSE}
+bICIHres <- simulateResiduals(bICIHMod)
+plot(bICIHres)
+
+ihQQ <- as.ggplot(~DHARMa::plotQQunif(bICIHres, testDispersion = FALSE))
+
+
+png("Images/residualsIh.png", width = 2000, height = 1600, res = 300)
+plot(bICIHres)
+dev.off()
+```
+
+The QQ plot of standardized residuals shows that the residual distribution significantly deviates from the expected uniform distribution. 
+
